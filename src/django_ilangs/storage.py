@@ -1,9 +1,12 @@
 import json
 from pathlib import Path
 
+from django.conf import settings
+
 from django_ilangs.settings import get_locale_dir
 
 _CACHE: dict[str, dict[str, str]] = {}
+_CACHE_MTIME: dict[str, float] = {}
 
 
 def get_translation_file(lang: str) -> Path:
@@ -14,13 +17,20 @@ def get_translation_file(lang: str) -> Path:
 def load_translations(lang: str, use_cache: bool = True) -> dict[str, str]:
     """
     Charge le dictionnaire de traductions pour une langue.
+    En mode DEBUG, recharge automatiquement le fichier si sa date de modification a changé.
     Retourne un dict vide si le fichier n'existe pas encore.
     """
-    if use_cache and lang in _CACHE:
-        return _CACHE[lang]
-
     file_path = get_translation_file(lang)
-    if not file_path.exists():
+    exists = file_path.exists()
+    mtime = file_path.stat().st_mtime if exists else 0.0
+
+    if use_cache and lang in _CACHE:
+        # En production (DEBUG=False), on retourne toujours le cache.
+        # En développement (DEBUG=True), on ne recharge que si le fichier a été modifié.
+        if not settings.DEBUG or _CACHE_MTIME.get(lang) == mtime:
+            return _CACHE[lang]
+
+    if not exists:
         data: dict[str, str] = {}
     else:
         with file_path.open("r", encoding="utf-8") as f:
@@ -28,6 +38,7 @@ def load_translations(lang: str, use_cache: bool = True) -> dict[str, str]:
 
     if use_cache:
         _CACHE[lang] = data
+        _CACHE_MTIME[lang] = mtime
 
     return data
 
@@ -47,9 +58,10 @@ def save_translations(lang: str, data: dict[str, str]) -> Path:
         json.dump(sorted_data, f, ensure_ascii=False, indent=2)
         f.write("\n")
 
-    # Met à jour le cache si la langue y était déjà
+    # Met à jour le cache et son mtime si la langue y était déjà
     if lang in _CACHE:
         _CACHE[lang] = sorted_data
+        _CACHE_MTIME[lang] = file_path.stat().st_mtime
 
     return file_path
 
@@ -75,3 +87,4 @@ def merge_new_keys(lang: str, extracted_texts: set[str]) -> tuple[Path, int]:
 def clear_cache() -> None:
     """Vide le cache mémoire des traductions."""
     _CACHE.clear()
+    _CACHE_MTIME.clear()

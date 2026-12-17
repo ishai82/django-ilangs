@@ -1,4 +1,5 @@
 import html
+import re
 from html.parser import HTMLParser
 
 from django.template.loaders.filesystem import Loader as FilesystemLoader
@@ -24,6 +25,7 @@ class TemplateTranslator(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.translations = translations
         self.output: list[str] = []
+        self._text_buffer: list[str] = []
         self._ignore_stack: list[bool] = []
         self._ignored_tag_depth = 0
 
@@ -33,36 +35,70 @@ class TemplateTranslator(HTMLParser):
     def _translate(self, text: str) -> str | None:
         key = normalize_text(text)
         translated = self.translations.get(key)
-        # Retourne None si la clé est absente ou encore vide ("")
-        return translated if translated else None
+        if translated:
+            return translated
 
-    def _build_start_tag(
-        self, tag: str, attrs: list[tuple[str, str | None]], is_self_closing: bool = False
+        # Tente aussi avec les entités HTML décodées (ex: "&amp;" -> "&", "&laquo;" -> "«")
+        unescaped_key = normalize_text(html.unescape(text))
+        if unescaped_key != key:
+            translated = self.translations.get(unescaped_key)
+            if translated:
+                return translated
+
+        return None
+
+    def _flush_text(self) -> None:
+        if not self._text_buffer:
+            return
+
+        raw_text = "".join(self._text_buffer)
+        self._text_buffer.clear()
+
+        if self._is_ignored() or not is_translatable(raw_text):
+            self.output.append(raw_text)
+            return
+
+        translated = self._translate(raw_text)
+        if not translated:
+            self.output.append(raw_text)
+            return
+
+        # Préserve les espaces/retours à la ligne de début et de fin
+        leading = raw_text[: len(raw_text) - len(raw_text.lstrip())]
+        trailing = raw_text[len(raw_text.rstrip()) :]
+        self.output.append(f"{leading}{translated}{trailing}")
+
+    def _preserve_or_translate_start_tag(
+        self, attrs: list[tuple[str, str | None]]
     ) -> str:
-        rendered_attrs: list[str] = []
-        ignored = self._is_ignored()
+        raw_tag = self.get_starttag_text() or ""
+        if self._is_ignored():
+            return raw_tag
 
         for name, val in attrs:
-            if val is None:
-                rendered_attrs.append(name)
+            if (
+                val is None
+                or name.lower() not in TRANSLATABLE_ATTRS
+                or not is_translatable(val)
+            ):
                 continue
 
-            if (
-                not ignored
-                and name.lower() in TRANSLATABLE_ATTRS
-                and is_translatable(val)
-            ):
-                translated = self._translate(val)
-                if translated:
-                    val = html.escape(translated, quote=True)
+            translated = self._translate(val)
+            if not translated:
+                continue
 
-            rendered_attrs.append(f'{name}="{val}"')
+            escaped_val = html.escape(translated, quote=True)
+            pattern = re.compile(
+                rf'({re.escape(name)}\s*=\s*)(["\']){re.escape(val)}\2',
+                re.IGNORECASE,
+            )
+            raw_tag = pattern.sub(rf"\1\2{escaped_val}\2", raw_tag, count=1)
 
-        attrs_str = (" " + " ".join(rendered_attrs)) if rendered_attrs else ""
-        closing = " /" if is_self_closing else ""
-        return f"<{tag}{attrs_str}{closing}>"
+        return raw_tag
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._flush_text()
+
         tag_lower = tag.lower()
         attrs_dict = dict(attrs)
 
@@ -72,12 +108,15 @@ class TemplateTranslator(HTMLParser):
         translate_attr = (attrs_dict.get("translate") or "").lower()
         self._ignore_stack.append(translate_attr == "no")
 
-        self.output.append(self._build_start_tag(tag, attrs, is_self_closing=False))
+        self.output.append(self._preserve_or_translate_start_tag(attrs))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.output.append(self._build_start_tag(tag, attrs, is_self_closing=True))
+        self._flush_text()
+        self.output.append(self._preserve_or_translate_start_tag(attrs))
 
     def handle_endtag(self, tag: str) -> None:
+        self._flush_text()
+
         if tag.lower() in IGNORED_TAGS and self._ignored_tag_depth > 0:
             self._ignored_tag_depth -= 1
 
@@ -87,34 +126,29 @@ class TemplateTranslator(HTMLParser):
         self.output.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
-        if self._is_ignored() or not is_translatable(data):
-            self.output.append(data)
-            return
+        self._text_buffer.append(data)
 
-        translated = self._translate(data)
-        if not translated:
-            self.output.append(data)
-            return
+    def handle_entityref(self, name: str) -> None:
+        self._text_buffer.append(f"&{name};")
 
-        # Préserve les espaces/retours à la ligne de début et de fin
-        leading = data[: len(data) - len(data.lstrip())]
-        trailing = data[len(data.rstrip()) :]
-        self.output.append(f"{leading}{translated}{trailing}")
+    def handle_charref(self, name: str) -> None:
+        self._text_buffer.append(f"&#{name};")
 
     def handle_comment(self, data: str) -> None:
+        self._flush_text()
         self.output.append(f"<!--{data}-->")
 
     def handle_decl(self, decl: str) -> None:
+        self._flush_text()
         self.output.append(f"<!{decl}>")
 
     def handle_pi(self, data: str) -> None:
+        self._flush_text()
         self.output.append(f"<?{data}>")
 
-    def handle_entityref(self, name: str) -> None:
-        self.output.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        self.output.append(f"&#{name};")
+    def close(self) -> None:
+        super().close()
+        self._flush_text()
 
 
 def translate_template(html_content: str, translations: dict[str, str]) -> str:
