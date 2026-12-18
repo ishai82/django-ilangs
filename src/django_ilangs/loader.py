@@ -11,19 +11,29 @@ from django_ilangs.parser import (
     is_translatable,
     normalize_text,
 )
-from django_ilangs.settings import get_source_language
+from django_ilangs.settings import get_source_language, normalize_lang
 from django_ilangs.storage import load_translations
 
 
 class TemplateTranslator(HTMLParser):
     """
-    Reconstruit le HTML d'un template en remplaçant uniquement les textes
-    et attributs traduisibles présents dans le dictionnaire de traduction.
+    Reconstruit le HTML d'un template ou d'une réponse HTTP en remplaçant
+    uniquement les textes et attributs traduisibles présents dans le dictionnaire.
     """
 
-    def __init__(self, translations: dict[str, str]) -> None:
+    def __init__(
+        self,
+        translations: dict[str, str],
+        collected: set[str] | None = None,
+    ) -> None:
         super().__init__(convert_charrefs=False)
         self.translations = translations
+        self.collected = collected
+        self._translated_values: set[str] = {
+            normalize_text(html.unescape(v))
+            for v in translations.values()
+            if isinstance(v, str) and v.strip()
+        }
         self.output: list[str] = []
         self._text_buffer: list[str] = []
         self._ignore_stack: list[bool] = []
@@ -44,6 +54,14 @@ class TemplateTranslator(HTMLParser):
             translated = self.translations.get(unescaped_key)
             if translated:
                 return translated
+
+        # Collecte automatique si activée (en ignorant les valeurs déjà traduites)
+        if (
+            self.collected is not None
+            and unescaped_key
+            and unescaped_key not in self._translated_values
+        ):
+            self.collected.add(unescaped_key)
 
         return None
 
@@ -151,12 +169,16 @@ class TemplateTranslator(HTMLParser):
         self._flush_text()
 
 
-def translate_template(html_content: str, translations: dict[str, str]) -> str:
-    """Remplace les textes traduisibles d'un template à partir d'un dict."""
-    if not translations:
+def translate_template(
+    html_content: str,
+    translations: dict[str, str],
+    collected: set[str] | None = None,
+) -> str:
+    """Remplace les textes traduisibles d'un HTML à partir d'un dict."""
+    if not translations and collected is None:
         return html_content
 
-    translator = TemplateTranslator(translations)
+    translator = TemplateTranslator(translations, collected=collected)
     translator.feed(html_content)
     translator.close()
     return "".join(translator.output)
@@ -170,7 +192,7 @@ class ILangsLoader(FilesystemLoader):
 
     def get_contents(self, origin):
         content = super().get_contents(origin)
-        active_lang = get_language()
+        active_lang = normalize_lang(get_language())
 
         if not active_lang or active_lang == get_source_language():
             return content
