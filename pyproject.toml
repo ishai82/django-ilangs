@@ -30,3 +30,11 @@ classifiers = [
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[dependency-groups]
+test = [
+    "pytest>=9.2.0",
+]
+
+[project.optional-dependencies]
+deepl = ["deepl>=1.18.0"]
