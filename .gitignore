@@ -5,3 +5,11 @@ dist/
 *.egg-info/
 .venv/
 .env
+
+ilangs_locale/*.lock
+ilangs_locale/.*.tmp
+
+.pytest_cache/
+.coverage
+htmlcov/
+tests/locale/

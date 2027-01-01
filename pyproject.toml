@@ -10,7 +10,9 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = [
+    "deepl>=2.1.0",
     "Django>=4.2",
+    "filelock>=4.1.0",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -32,9 +34,23 @@ classifiers = [
 where = ["src"]
 
 [dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-django>=4.14.0",
+]
 test = [
     "pytest>=9.2.0",
 ]
 
 [project.optional-dependencies]
 deepl = ["deepl>=1.18.0"]
+
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "tests.settings"
+pythonpath = [".", "src"]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*", "*Tests"]
+python_functions = ["test_*"]
+addopts = "-ra"

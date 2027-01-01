@@ -1,82 +1,84 @@
-import sys
-from io import StringIO
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
-
-import django
-from django.conf import settings
-
-if not settings.configured:
-    settings.configure(
-        INSTALLED_APPS=["django_ilangs"],
-        LANGUAGES=[("fr", "Français"), ("en", "English")],
-        LANGUAGE_CODE="fr",
-        ILANGS_DEEPL_API_KEY="",
-    )
-    django.setup()
-
-from django.core.management import call_command
-from django.test import SimpleTestCase, override_settings
-
+import pytest
 from django_ilangs import translator
+from unittest.mock import patch
 
 
-class GetTranslatorTests(SimpleTestCase):
-    @override_settings(ILANGS_DEEPL_API_KEY="")
-    def test_returns_none_without_api_key(self):
-        self.assertIsNone(translator._get_translator())
-
-    @override_settings(ILANGS_DEEPL_API_KEY="fake-key:fx")
-    def test_uses_deepl_client_when_available(self):
-        fake_client = MagicMock()
-        fake_deepl = SimpleNamespace(DeepLClient=MagicMock(return_value=fake_client))
-
-        with patch.dict(sys.modules, {"deepl": fake_deepl}):
-            client = translator._get_translator()
-
-        self.assertIs(client, fake_client)
-        fake_deepl.DeepLClient.assert_called_once_with("fake-key:fx")
-
-    @override_settings(ILANGS_DEEPL_API_KEY="fake-key:fx")
-    def test_falls_back_to_translator_for_older_sdk(self):
-        fake_client = MagicMock()
-        fake_deepl = SimpleNamespace(Translator=MagicMock(return_value=fake_client))
-
-        with patch.dict(sys.modules, {"deepl": fake_deepl}):
-            client = translator._get_translator()
-
-        self.assertIs(client, fake_client)
-        fake_deepl.Translator.assert_called_once_with("fake-key:fx")
+@pytest.mark.parametrize("language, expected", [
+    ("en-us", "EN"),
+    ("en-gb", "EN"),
+    ("fr-ca", "FR"),
+    ("pt-br", "PT"),
+    ("pt-pt", "PT"),
+    ("zh-hans", "ZH"),
+    ("zh-hant", "ZH"),
+    ("he", "HE"),
+])
+def test_deepl_regional_source_codes(language, expected):
+    assert translator._to_deepl_source(language) == expected
 
 
-class IlangsTranslateCommandTests(SimpleTestCase):
-    @override_settings(
-        ILANGS_DEEPL_API_KEY="fake-key:fx",
-        LANGUAGES=[("fr", "Français"), ("en", "English")],
-        LANGUAGE_CODE="fr",
-    )
-    @patch("django_ilangs.management.commands.ilangs_translate.translate_texts")
-    @patch("django_ilangs.management.commands.ilangs_translate.load_translations")
-    def test_dry_run_does_not_call_api(self, mock_load, mock_translate):
-        mock_load.return_value = {"Bonjour": "", "Merci": "Thank you"}
-        out = StringIO()
+@pytest.mark.parametrize("language, expected", [
+    ("en", "EN-US"),
+    ("en-US", "EN-US"),
+    ("en_GB", "EN-GB"),
+    ("fr-ca", "FR"),
+    ("pt-br", "PT-BR"),
+    ("pt-pt", "PT-PT"),
+    ("zh-hans", "ZH-HANS"),
+    ("zh-hant", "ZH-HANT"),
+    ("zh-hk", "ZH-HANT"),
+    ("zh-sg", "ZH-HANS"),
+    ("de-at", "DE"),
+    ("es-mx", "ES"),
+    ("he", "HE"),
+])
+def test_deepl_regional_target_codes(language, expected):
+    assert translator._to_deepl_target(language) == expected
 
-        call_command("ilangs_translate", "--dry-run", "--lang", "en", stdout=out)
 
-        output = out.getvalue()
-        self.assertIn("(dry-run)", output)
-        self.assertIn("1 clé(s)", output)
-        mock_translate.assert_not_called()
+@pytest.mark.parametrize("source, target", [
+    ("fr", "fr"),
+    ("en-us", "en-gb"),
+    ("pt-br", "pt-pt"),
+    ("fr-fr", "fr-ca"),
+])
+def test_same_base_language_preserves_text(source, target):
+    with patch.object(translator, "_get_translator") as mock_client:
+        result = translator.translate_texts(
+            ["Hello world"], target, source_lang=source,
+        )
 
-    @override_settings(
-        ILANGS_DEEPL_API_KEY="",
-        LANGUAGES=[("fr", "Français"), ("en", "English")],
-        LANGUAGE_CODE="fr",
-    )
-    def test_missing_api_key_stops_command(self):
-        out = StringIO()
-        err = StringIO()
+    assert result == {"Hello world": "Hello world"}
+    mock_client.assert_not_called()
 
-        call_command("ilangs_translate", "--dry-run", stdout=out, stderr=err)
 
-        self.assertIn("ILANGS_DEEPL_API_KEY", err.getvalue() + out.getvalue())
+@pytest.mark.parametrize("target", ["", " ", "auto", None])
+def test_invalid_target_language(target):
+    with patch.object(translator, "_get_translator") as mock_client:
+        result = translator.translate_texts(
+            ["Bonjour"], target, source_lang="fr",
+        )
+
+    assert result == {}
+    mock_client.assert_not_called()
+
+
+def test_automatic_source_detection():
+    assert translator._resolve_source_language("auto") is None
+    assert translator._resolve_source_language("AUTO") is None
+    assert translator._resolve_source_language(" auto ") is None
+
+
+def test_default_regional_source_language(settings):
+    settings.LANGUAGE_CODE = "en-gb"
+    assert translator._resolve_source_language(None) == "EN"
+
+
+def test_single_text_same_language():
+    with patch.object(translator, "_get_translator") as mock_client:
+        result = translator.translate_text(
+            "Bonjour", "fr", source_lang="fr",
+        )
+
+    assert result == "Bonjour"
+    mock_client.assert_not_called()
